@@ -6,7 +6,7 @@
 	"description": "Automatically trades selected villager offers with a hotkey.",
 	"authors": ["Sasi Chowdary"],
 	"icon": "assets/villager_auto_trader/icon.png",
-	"license": "MIT",
+	"license": "LicenseRef-Proprietary",
 	"environment": "client",
 	"entrypoints": {
 		"client": [

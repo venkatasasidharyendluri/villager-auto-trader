@@ -20,3 +20,7 @@ The mod matches the selected offer's payment items, result item, and optional en
 ## Build
 
 Run `./gradlew build`. The mod jar is created in `build/libs/`.
+
+## License
+
+Copyright (c) 2026 Sasi Chowdary. All rights reserved. No permission is granted to use, copy, modify, or distribute this project without prior written permission.
