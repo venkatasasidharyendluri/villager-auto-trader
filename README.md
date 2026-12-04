@@ -13,7 +13,7 @@ The mod matches the selected offer's payment items, result item, and optional en
 ## Requirements
 
 - Minecraft Java 26.3
-- Fabric Loader 0.20.1 or newer
+- Fabric Loader 0.19.3 or newer
 - Fabric API 0.153.1+26.3 or newer for Minecraft 26.3
 - Java 25 to build and run the game
 
