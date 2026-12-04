@@ -23,4 +23,4 @@ Run `./gradlew build`. The mod jar is created in `build/libs/`.
 
 ## License
 
-Copyright (c) 2026 Sasi Chowdary. All rights reserved. No permission is granted to use, copy, modify, or distribute this project without prior written permission.
+Copyright (c) 2026 Sasi Chowdary. All rights reserved for original project materials. Third-party components retain their own license terms, including the Gradle wrapper.

@@ -2,7 +2,10 @@ Copyright (c) 2026 Sasi Chowdary
 
 All rights reserved.
 
-This software, its source code, documentation, and associated assets may not be
-used, copied, modified, published, distributed, sublicensed, or used to create
-derivative works without prior written permission from the copyright holder.
-No rights or licenses are granted, whether express or implied.
+This notice applies to original project materials. Third-party components,
+including the Gradle wrapper, remain subject to their own license terms.
+
+Original project materials may not be used, copied, modified, published,
+distributed, sublicensed, or used to create derivative works without prior
+written permission from the copyright holder. No rights or licenses are
+granted, whether express or implied.
