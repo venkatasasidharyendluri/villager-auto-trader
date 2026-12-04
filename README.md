@@ -1,0 +1,22 @@
+# Villager Auto Trader
+
+**Version 1.0.0** · By Sasi Chowdary
+
+Client-side Fabric mod for Minecraft Java 26.3. Press the start key (default **G**, rebindable in **Options > Controls**) to open the trade editor. Configure up to four rules by choosing from offers available to each villager profession. The offer picker does not list unrelated items; it includes both payment items when an offer requires two (for example, emeralds plus a book). Enchanted-book offers can be filtered by enchantment and level, such as **Unbreaking III**. It uses live trade data when available and includes a bundled catalog of Minecraft 26.3 vanilla offers for multiplayer clients that do not receive trade registries.
+
+Aim at villagers in a row; the mod attempts each villager once per run. For each matching offer it repeatedly trades and refills its payment slots from your inventory, including across stacks, until the offer is out of stock or no more payment can be supplied. It then closes the trading screen and waits before you aim at the next villager. Press the start key again to stop.
+
+Open this mod's config screen from **Mod Menu** to adjust the pause between villagers (0.5-10 seconds, default 1.5) and how long it waits for a trade result after refilling (0.1-2 seconds, default 0.25). The wait is used to allow server updates before closing when an offer cannot continue. Trade rules and timing are saved in `config/villager-auto-trader.properties`.
+
+The mod matches the selected offer's payment items, result item, and optional enchantment, then uses the villager's actual quantities and stock. It does not move the player or bypass server-side trade rules.
+
+## Requirements
+
+- Minecraft Java 26.3
+- Fabric Loader 0.20.1 or newer
+- Fabric API 0.167.0+26.3 or newer
+- Java 25 to build and run the game
+
+## Build
+
+Run `./gradlew build`. The mod jar is created in `build/libs/`.

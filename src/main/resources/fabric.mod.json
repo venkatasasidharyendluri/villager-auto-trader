@@ -1,0 +1,28 @@
+{
+	"schemaVersion": 1,
+	"id": "villager_auto_trader",
+	"version": "${version}",
+	"name": "Villager Auto Trader",
+	"description": "Automatically trades selected villager offers with a hotkey.",
+	"authors": ["Sasi Chowdary"],
+	"icon": "assets/villager_auto_trader/icon.png",
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.sasi.villagerautotrader.VillagerAutoTraderClient"
+		],
+		"modmenu": [
+			"dev.sasi.villagerautotrader.ModMenuIntegration"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": ">=0.167.0"
+	},
+	"suggests": {
+		"modmenu": ">=21.0.2"
+	}
+}
