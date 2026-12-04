@@ -20,7 +20,7 @@
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.3",
 		"java": ">=25",
-		"fabric-api": ">=0.167.0"
+		"fabric-api": ">=${fabric_api_min_version}"
 	},
 	"suggests": {
 		"modmenu": ">=21.0.2"

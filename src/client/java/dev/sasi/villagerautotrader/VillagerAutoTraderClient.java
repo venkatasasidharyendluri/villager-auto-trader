@@ -28,7 +28,6 @@ import net.minecraft.world.phys.EntityHitResult;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingContext;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 
 public final class VillagerAutoTraderClient implements ClientModInitializer {
@@ -48,18 +47,35 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
-		tradeKey = KeyMappingHelper.registerKeyMapping(
+		tradeKey = registerTradeKeyMapping(
 				new KeyMapping(
 						"key.villager_auto_trader.trade",
 						InputConstants.Type.KEYBOARD,
 						InputConstants.KEY_G,
 						KeyMapping.Category.MISC
-				),
-				KeyMappingContext.IN_GAME
+				)
 		);
 		settings = new TraderSettings(Minecraft.getInstance().gameDirectory.toPath());
 
 		ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+	}
+
+	private static KeyMapping registerTradeKeyMapping(KeyMapping keyMapping) {
+		try {
+			Class<?> contextType = Class.forName("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingContext");
+			Object inGameContext = contextType.getField("IN_GAME").get(null);
+			Object registeredKey = KeyMappingHelper.class
+					.getMethod("registerKeyMapping", KeyMapping.class, contextType)
+					.invoke(null, keyMapping, inGameContext);
+			if (registeredKey instanceof KeyMapping registeredMapping) {
+				return registeredMapping;
+			}
+			throw new IllegalStateException("Fabric API returned an invalid key mapping");
+		} catch (ClassNotFoundException missingContextApi) {
+			return KeyMappingHelper.registerKeyMapping(keyMapping);
+		} catch (ReflectiveOperationException exception) {
+			throw new IllegalStateException("Could not register the trade key mapping", exception);
+		}
 	}
 
 	static TraderSettings settings() {

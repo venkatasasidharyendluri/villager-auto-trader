@@ -14,8 +14,12 @@ The mod matches the selected offer's payment items, result item, and optional en
 
 - Minecraft Java 26.3
 - Fabric Loader 0.20.1 or newer
-- Fabric API 0.167.0+26.3 or newer
+- Fabric API 0.153.1+26.3 or newer for Minecraft 26.3
 - Java 25 to build and run the game
+
+## Fabric API compatibility
+
+The mod uses stable Fabric client tick and key-mapping APIs. The minimum supported API is 0.153.1+26.3; CI builds against that minimum, the project's current 0.167.0+26.3 version, and 0.168.0+26.3, the newest published API for Minecraft 26.3 at the time of this update. Future 26.3-compatible API releases are accepted by the mod metadata, and the CI matrix should be updated when new releases are published. Use Fabric API builds for Minecraft 26.3; API builds for a different Minecraft release are not compatible.
 
 ## Build
 

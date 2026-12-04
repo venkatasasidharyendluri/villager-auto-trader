@@ -37,9 +37,10 @@ loom {
 
 processResources {
 	inputs.property "version", project.version
+	inputs.property "fabric_api_min_version", project.fabric_api_min_version
 
 	filesMatching("fabric.mod.json") {
-		expand "version": project.version
+		expand "version": project.version, "fabric_api_min_version": project.fabric_api_min_version
 	}
 }
 
