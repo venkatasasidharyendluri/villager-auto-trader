@@ -62,7 +62,7 @@ final class TraderSettings {
 
 	void setTradeRules(List<TradeRule> tradeRules) {
 		if (tradeRules.size() > MAX_TRADE_RULES) {
-			throw new IllegalArgumentException("At most four trade rules are supported");
+			throw new IllegalArgumentException("At most five trade rules are supported");
 		}
 		if (tradeRules.stream().anyMatch(rule -> !rule.isConfigured())) {
 			throw new IllegalArgumentException("Every trade rule must select a villager offer");

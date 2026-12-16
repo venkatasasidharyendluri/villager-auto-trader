@@ -9,8 +9,12 @@ import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSelectTradePacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerProfession;
@@ -22,10 +26,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.item.trading.MerchantOffer;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.component.DataComponents;
-import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -33,7 +38,13 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 
 public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private static final int MAX_OPEN_TICKS = 40;
+	private static final int SEARCH_INTERVAL_TICKS = 10;
 	private static final int TRADE_RESULT_SLOT = 2;
+	private static final double VILLAGER_SEARCH_RADIUS = 32.0;
+	private static final double VILLAGER_SEARCH_RADIUS_SQUARED =
+			VILLAGER_SEARCH_RADIUS * VILLAGER_SEARCH_RADIUS;
+	private static final double VILLAGER_INTERACTION_DISTANCE_SQUARED = 9.0;
+	private static final double WALK_LOOKAHEAD_DISTANCE = 0.8;
 	private static TraderSettings settings;
 
 	private KeyMapping tradeKey;
@@ -41,6 +52,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private List<TradeRule> activeTradeRules = List.of();
 	private TradeState state = TradeState.STOPPED;
 	private int waitTicks;
+	private boolean forwardKeyWasDownBeforeAutomation;
 	private MerchantMenu activeMenu;
 	private Villager activeVillager;
 	private int activeOfferIndex = -1;
@@ -104,6 +116,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 		switch (state) {
 			case SEEKING -> seekVillager(client);
+			case APPROACHING -> approachVillager(client);
 			case WAITING_FOR_SCREEN -> waitForMerchantScreen(client);
 			case TRADING -> executeTrade(client);
 			case COOLDOWN -> waitForNextVillager();
@@ -115,6 +128,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private void startAutomation(Minecraft client) {
 		visitedVillagers.clear();
 		activeTradeRules = settings.tradeRules();
+		waitTicks = 0;
+		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
+		client.options.keyUp.setDown(false);
 		tradeHintSent = false;
 		state = TradeState.SEEKING;
 		client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
@@ -122,6 +138,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private void stopAutomation(Minecraft client, boolean notify) {
 		boolean wasActive = state != TradeState.STOPPED;
+		client.options.keyUp.setDown(forwardKeyWasDownBeforeAutomation);
+		forwardKeyWasDownBeforeAutomation = false;
 		if (client.player != null && client.player.containerMenu instanceof MerchantMenu) {
 			client.player.closeContainer();
 		}
@@ -140,18 +158,167 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private void seekVillager(Minecraft client) {
 		if (client.gameMode == null
-				|| !(client.player.containerMenu instanceof InventoryMenu)
-				|| !(client.hitResult instanceof EntityHitResult hit)
-				|| !(hit.getEntity() instanceof Villager villager)
-				|| visitedVillagers.contains(villager.getUUID())) {
+				|| !client.mouseHandler.isMouseGrabbed()
+				|| !(client.player.containerMenu instanceof InventoryMenu)) {
+			return;
+		}
+
+		if (waitTicks > 0) {
+			waitTicks--;
+			return;
+		}
+
+		Villager villager = findNearestVillager(client);
+		if (villager == null) {
+			waitTicks = SEARCH_INTERVAL_TICKS;
 			return;
 		}
 
 		visitedVillagers.add(villager.getUUID());
 		activeVillager = villager;
-		client.gameMode.interact(client.player, villager, hit, InteractionHand.MAIN_HAND);
-		state = TradeState.WAITING_FOR_SCREEN;
+		state = TradeState.APPROACHING;
 		waitTicks = 0;
+	}
+
+	private Villager findNearestVillager(Minecraft client) {
+		AABB searchArea = client.player.getBoundingBox().inflate(VILLAGER_SEARCH_RADIUS);
+		Villager nearest = null;
+		double nearestDistance = VILLAGER_SEARCH_RADIUS_SQUARED;
+
+		for (Villager villager : client.level.getEntitiesOfClass(
+				Villager.class,
+				searchArea,
+				candidate -> candidate.isAlive()
+						&& !visitedVillagers.contains(candidate.getUUID())
+						&& matchesSelectedProfession(candidate)
+		)) {
+			double distance = client.player.distanceToSqr(villager);
+			if (distance <= nearestDistance) {
+				nearest = villager;
+				nearestDistance = distance;
+			}
+		}
+
+		return nearest;
+	}
+
+	private boolean matchesSelectedProfession(Villager villager) {
+		String professionId = professionId(villager);
+		for (TradeRule rule : activeTradeRules) {
+			if (rule.villagerType() == VillagerTypeFilter.ANY
+					|| rule.villagerType().id().equals(professionId)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void approachVillager(Minecraft client) {
+		if (activeVillager == null
+				|| client.gameMode == null
+				|| !(client.player.containerMenu instanceof InventoryMenu)) {
+			beginCooldown(client);
+			return;
+		}
+
+		if (!client.mouseHandler.isMouseGrabbed()) {
+			client.options.keyUp.setDown(false);
+			return;
+		}
+
+		if (!activeVillager.isAlive()
+				|| client.player.distanceToSqr(activeVillager) > VILLAGER_SEARCH_RADIUS_SQUARED) {
+			beginCooldown(client);
+			return;
+		}
+
+		if (!hasClearPath(client, activeVillager)) {
+			skipUnreachableVillager(client);
+			return;
+		}
+
+		faceVillager(client, activeVillager);
+		if (client.player.distanceToSqr(activeVillager) <= VILLAGER_INTERACTION_DISTANCE_SQUARED) {
+			client.options.keyUp.setDown(false);
+			client.gameMode.interact(
+					client.player,
+					activeVillager,
+					new EntityHitResult(activeVillager),
+					InteractionHand.MAIN_HAND
+			);
+			state = TradeState.WAITING_FOR_SCREEN;
+			waitTicks = 0;
+			return;
+		}
+
+		if (client.player.horizontalCollision || !hasSafeGroundAhead(client, activeVillager)) {
+			skipUnreachableVillager(client);
+			return;
+		}
+
+		client.options.keyUp.setDown(true);
+	}
+
+	private boolean hasClearPath(Minecraft client, Villager villager) {
+		return client.level.clip(new ClipContext(
+				client.player.getEyePosition(),
+				villager.getEyePosition(),
+				ClipContext.Block.COLLIDER,
+				ClipContext.Fluid.NONE,
+				client.player
+		)).getType() == HitResult.Type.MISS;
+	}
+
+	private boolean hasSafeGroundAhead(Minecraft client, Villager villager) {
+		if (!client.player.onGround() || client.player.isInWater()) {
+			return false;
+		}
+
+		double deltaX = villager.getX() - client.player.getX();
+		double deltaZ = villager.getZ() - client.player.getZ();
+		double horizontalDistance = Math.hypot(deltaX, deltaZ);
+		if (horizontalDistance == 0.0) {
+			return true;
+		}
+
+		double nextX = client.player.getX() + deltaX / horizontalDistance * WALK_LOOKAHEAD_DISTANCE;
+		double nextZ = client.player.getZ() + deltaZ / horizontalDistance * WALK_LOOKAHEAD_DISTANCE;
+		BlockPos supportPosition = BlockPos.containing(
+				nextX,
+				client.player.getY() - 0.1,
+				nextZ
+		);
+		BlockPos feetPosition = BlockPos.containing(
+				nextX,
+				client.player.getY() + 0.1,
+				nextZ
+		);
+		BlockPos headPosition = feetPosition.above();
+		BlockState support = client.level.getBlockState(supportPosition);
+		BlockState feet = client.level.getBlockState(feetPosition);
+		BlockState head = client.level.getBlockState(headPosition);
+
+		return client.level.getFluidState(supportPosition).isEmpty()
+				&& !support.getCollisionShape(client.level, supportPosition).isEmpty()
+				&& feet.getCollisionShape(client.level, feetPosition).isEmpty()
+				&& head.getCollisionShape(client.level, headPosition).isEmpty();
+	}
+
+	private void faceVillager(Minecraft client, Villager villager) {
+		double deltaX = villager.getX() - client.player.getX();
+		double deltaY = villager.getEyeY() - client.player.getEyeY();
+		double deltaZ = villager.getZ() - client.player.getZ();
+		double horizontalDistance = Math.hypot(deltaX, deltaZ);
+		client.player.setYRot((float) (Math.toDegrees(Math.atan2(deltaZ, deltaX)) - 90.0));
+		client.player.setXRot((float) -Math.toDegrees(Math.atan2(deltaY, horizontalDistance)));
+	}
+
+	private void skipUnreachableVillager(Minecraft client) {
+		client.options.keyUp.setDown(false);
+		client.player.sendSystemMessage(Component.translatable(
+				"message.villager_auto_trader.unreachable_villager"
+		));
+		beginCooldown(client);
 	}
 
 	private void waitForMerchantScreen(Minecraft client) {
@@ -181,7 +348,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (++waitTicks > MAX_OPEN_TICKS) {
-			beginCooldown();
+			beginCooldown(client);
 		}
 	}
 
@@ -205,7 +372,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private void executeTrade(Minecraft client) {
 		if (client.player.containerMenu != activeMenu || client.gameMode == null) {
-			beginCooldown();
+			beginCooldown(client);
 			return;
 		}
 
@@ -256,10 +423,11 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		if (client.player != null && client.player.containerMenu instanceof MerchantMenu) {
 			client.player.closeContainer();
 		}
-		beginCooldown();
+		beginCooldown(client);
 	}
 
-	private void beginCooldown() {
+	private void beginCooldown(Minecraft client) {
+		client.options.keyUp.setDown(false);
 		activeMenu = null;
 		activeVillager = null;
 		activeOfferIndex = -1;
@@ -292,11 +460,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		ItemStack cost = offer.getCostA();
 		ItemStack secondaryCost = offer.getCostB();
 		ItemStack result = offer.getResult();
-		String professionId = null;
-		if (activeVillager != null) {
-			VillagerProfession profession = activeVillager.getVillagerData().profession().value();
-			professionId = BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession).getPath();
-		}
+		String professionId = activeVillager == null ? null : professionId(activeVillager);
 
 		for (TradeRule rule : activeTradeRules) {
 			if ((rule.villagerType() == VillagerTypeFilter.ANY
@@ -313,6 +477,11 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			}
 		}
 		return false;
+	}
+
+	private String professionId(Villager villager) {
+		VillagerProfession profession = villager.getVillagerData().profession().value();
+		return BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession).getPath();
 	}
 
 	private boolean matchesEnchantment(ItemStack result, TradeRule rule) {
@@ -363,6 +532,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private enum TradeState {
 		STOPPED,
 		SEEKING,
+		APPROACHING,
 		WAITING_FOR_SCREEN,
 		TRADING,
 		COOLDOWN

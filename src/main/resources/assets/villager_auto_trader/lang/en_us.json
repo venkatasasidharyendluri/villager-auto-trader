@@ -1,8 +1,9 @@
 {
 	"key.villager_auto_trader.trade": "Toggle villager auto-trading",
-	"message.villager_auto_trader.started": "Auto-trading started. Aim at villagers in order; press the hotkey again to stop.",
+	"message.villager_auto_trader.started": "Auto-trading started. Walking to nearby matching villagers; press the hotkey again to stop.",
 	"message.villager_auto_trader.stopped": "Auto-trading stopped.",
 	"message.villager_auto_trader.no_matching_trade": "No selected trade matches this villager's offers or your inventory.",
+	"message.villager_auto_trader.unreachable_villager": "Skipping an unreachable villager and continuing to the next.",
 	"screen.villager_auto_trader.settings": "Villager Auto Trader Settings",
 	"screen.villager_auto_trader.delay": "Delay before next villager: %s seconds",
 	"screen.villager_auto_trader.close_delay": "Close after no trade result: %s seconds",
