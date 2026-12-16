@@ -1,7 +1,12 @@
 package dev.sasi.villagerautotrader;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,6 +36,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -44,7 +50,6 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private static final double VILLAGER_SEARCH_RADIUS_SQUARED =
 			VILLAGER_SEARCH_RADIUS * VILLAGER_SEARCH_RADIUS;
 	private static final double VILLAGER_INTERACTION_DISTANCE_SQUARED = 9.0;
-	private static final double WALK_LOOKAHEAD_DISTANCE = 0.8;
 	private static TraderSettings settings;
 
 	private KeyMapping tradeKey;
@@ -55,6 +60,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private boolean forwardKeyWasDownBeforeAutomation;
 	private MerchantMenu activeMenu;
 	private Villager activeVillager;
+	private List<BlockPos> activePath = List.of();
+	private int activePathIndex;
 	private int activeOfferIndex = -1;
 	private boolean refillAttempted;
 	private boolean tradeHintSent;
@@ -131,6 +138,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		waitTicks = 0;
 		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
 		client.options.keyUp.setDown(false);
+		activePath = List.of();
+		activePathIndex = 0;
 		tradeHintSent = false;
 		state = TradeState.SEEKING;
 		client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
@@ -147,6 +156,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		waitTicks = 0;
 		activeMenu = null;
 		activeVillager = null;
+		activePath = List.of();
+		activePathIndex = 0;
 		activeOfferIndex = -1;
 		activeTradeRules = List.of();
 		refillAttempted = false;
@@ -176,6 +187,12 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 		visitedVillagers.add(villager.getUUID());
 		activeVillager = villager;
+		activePath = findPathToVillager(client, villager);
+		activePathIndex = 0;
+		if (activePath.isEmpty() && !canInteractWithVillager(client, villager)) {
+			skipUnreachableVillager(client);
+			return;
+		}
 		state = TradeState.APPROACHING;
 		waitTicks = 0;
 	}
@@ -213,6 +230,129 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		return false;
 	}
 
+	private List<BlockPos> findPathToVillager(Minecraft client, Villager villager) {
+		BlockPos start = BlockPos.containing(
+				client.player.getX(),
+				client.player.getY() + 0.1,
+				client.player.getZ()
+		);
+		Set<BlockPos> goals = findInteractionPositions(client, villager, start.getY());
+		if (goals.isEmpty()) {
+			return List.of();
+		}
+
+		Queue<BlockPos> frontier = new ArrayDeque<>();
+		Map<BlockPos, BlockPos> previous = new HashMap<>();
+		Set<BlockPos> visited = new HashSet<>();
+		frontier.add(start);
+		visited.add(start);
+
+		while (!frontier.isEmpty()) {
+			BlockPos current = frontier.remove();
+			if (goals.contains(current)) {
+				return buildPath(start, current, previous);
+			}
+
+			addWalkableNeighbor(client, start, current.east(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.west(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.south(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.north(), current, frontier, previous, visited);
+		}
+
+		return List.of();
+	}
+
+	private Set<BlockPos> findInteractionPositions(Minecraft client, Villager villager, int feetY) {
+		Set<BlockPos> positions = new HashSet<>();
+		BlockPos villagerPosition = BlockPos.containing(villager.getX(), feetY, villager.getZ());
+		double eyeHeight = client.player.getEyeY() - client.player.getY();
+
+		for (int x = villagerPosition.getX() - 3; x <= villagerPosition.getX() + 3; x++) {
+			for (int z = villagerPosition.getZ() - 3; z <= villagerPosition.getZ() + 3; z++) {
+				BlockPos position = new BlockPos(x, feetY, z);
+				if (!isWalkablePosition(client, position)) {
+					continue;
+				}
+
+				double centerX = x + 0.5;
+				double centerZ = z + 0.5;
+				double dx = centerX - villager.getX();
+				double dy = feetY - villager.getY();
+				double dz = centerZ - villager.getZ();
+				if (dx * dx + dy * dy + dz * dz > VILLAGER_INTERACTION_DISTANCE_SQUARED
+						|| !hasClearPathFrom(
+								client,
+								new Vec3(centerX, feetY + eyeHeight, centerZ),
+								villager.getEyePosition()
+						)) {
+					continue;
+				}
+
+				positions.add(position);
+			}
+		}
+
+		return positions;
+	}
+
+	private void addWalkableNeighbor(
+			Minecraft client,
+			BlockPos start,
+			BlockPos neighbor,
+			BlockPos current,
+			Queue<BlockPos> frontier,
+			Map<BlockPos, BlockPos> previous,
+			Set<BlockPos> visited
+	) {
+		if (visited.contains(neighbor)
+				|| !isWithinSearchRadius(start, neighbor)
+				|| !isWalkablePosition(client, neighbor)) {
+			return;
+		}
+
+		visited.add(neighbor);
+		previous.put(neighbor, current);
+		frontier.add(neighbor);
+	}
+
+	private boolean isWithinSearchRadius(BlockPos start, BlockPos position) {
+		double dx = position.getX() + 0.5 - (start.getX() + 0.5);
+		double dz = position.getZ() + 0.5 - (start.getZ() + 0.5);
+		return dx * dx + dz * dz <= VILLAGER_SEARCH_RADIUS_SQUARED;
+	}
+
+	private boolean isWalkablePosition(Minecraft client, BlockPos feetPosition) {
+		BlockPos supportPosition = feetPosition.below();
+		BlockPos headPosition = feetPosition.above();
+		BlockState support = client.level.getBlockState(supportPosition);
+		return client.level.getFluidState(supportPosition).isEmpty()
+				&& !support.getCollisionShape(client.level, supportPosition).isEmpty()
+				&& client.level.getBlockState(feetPosition)
+						.getCollisionShape(client.level, feetPosition)
+						.isEmpty()
+				&& client.level.getBlockState(headPosition)
+						.getCollisionShape(client.level, headPosition)
+						.isEmpty();
+	}
+
+	private List<BlockPos> buildPath(
+			BlockPos start,
+			BlockPos goal,
+			Map<BlockPos, BlockPos> previous
+	) {
+		List<BlockPos> path = new ArrayList<>();
+		BlockPos current = goal;
+		while (!current.equals(start)) {
+			path.add(current);
+			current = previous.get(current);
+			if (current == null) {
+				return List.of();
+			}
+		}
+		java.util.Collections.reverse(path);
+		return List.copyOf(path);
+	}
+
 	private void approachVillager(Minecraft client) {
 		if (activeVillager == null
 				|| client.gameMode == null
@@ -232,14 +372,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			return;
 		}
 
-		if (!hasClearPath(client, activeVillager)) {
-			skipUnreachableVillager(client);
-			return;
-		}
-
-		faceVillager(client, activeVillager);
-		if (client.player.distanceToSqr(activeVillager) <= VILLAGER_INTERACTION_DISTANCE_SQUARED) {
+		if (canInteractWithVillager(client, activeVillager)) {
 			client.options.keyUp.setDown(false);
+			faceVillager(client, activeVillager);
 			client.gameMode.interact(
 					client.player,
 					activeVillager,
@@ -251,66 +386,57 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			return;
 		}
 
-		if (client.player.horizontalCollision || !hasSafeGroundAhead(client, activeVillager)) {
+		if (activePathIndex >= activePath.size() || client.player.horizontalCollision) {
 			skipUnreachableVillager(client);
 			return;
 		}
 
+		BlockPos waypoint = activePath.get(activePathIndex);
+		if (!isWalkablePosition(client, waypoint)) {
+			skipUnreachableVillager(client);
+			return;
+		}
+		double waypointX = waypoint.getX() + 0.5;
+		double waypointZ = waypoint.getZ() + 0.5;
+		if (Math.hypot(client.player.getX() - waypointX, client.player.getZ() - waypointZ) < 0.2) {
+			activePathIndex++;
+			return;
+		}
+
+		facePosition(client, waypointX, waypointZ);
 		client.options.keyUp.setDown(true);
 	}
 
-	private boolean hasClearPath(Minecraft client, Villager villager) {
+	private boolean canInteractWithVillager(Minecraft client, Villager villager) {
+		return client.player.distanceToSqr(villager) <= VILLAGER_INTERACTION_DISTANCE_SQUARED
+				&& hasClearPathFrom(client, client.player.getEyePosition(), villager.getEyePosition());
+	}
+
+	private boolean hasClearPathFrom(Minecraft client, Vec3 from, Vec3 to) {
 		return client.level.clip(new ClipContext(
-				client.player.getEyePosition(),
-				villager.getEyePosition(),
+				from,
+				to,
 				ClipContext.Block.COLLIDER,
 				ClipContext.Fluid.NONE,
 				client.player
 		)).getType() == HitResult.Type.MISS;
 	}
 
-	private boolean hasSafeGroundAhead(Minecraft client, Villager villager) {
-		if (!client.player.onGround() || client.player.isInWater()) {
-			return false;
-		}
-
-		double deltaX = villager.getX() - client.player.getX();
-		double deltaZ = villager.getZ() - client.player.getZ();
-		double horizontalDistance = Math.hypot(deltaX, deltaZ);
-		if (horizontalDistance == 0.0) {
-			return true;
-		}
-
-		double nextX = client.player.getX() + deltaX / horizontalDistance * WALK_LOOKAHEAD_DISTANCE;
-		double nextZ = client.player.getZ() + deltaZ / horizontalDistance * WALK_LOOKAHEAD_DISTANCE;
-		BlockPos supportPosition = BlockPos.containing(
-				nextX,
-				client.player.getY() - 0.1,
-				nextZ
+	private void faceVillager(Minecraft client, Villager villager) {
+		facePosition(client, villager.getX(), villager.getZ());
+		double deltaY = villager.getEyeY() - client.player.getEyeY();
+		double horizontalDistance = Math.hypot(
+				villager.getX() - client.player.getX(),
+				villager.getZ() - client.player.getZ()
 		);
-		BlockPos feetPosition = BlockPos.containing(
-				nextX,
-				client.player.getY() + 0.1,
-				nextZ
-		);
-		BlockPos headPosition = feetPosition.above();
-		BlockState support = client.level.getBlockState(supportPosition);
-		BlockState feet = client.level.getBlockState(feetPosition);
-		BlockState head = client.level.getBlockState(headPosition);
-
-		return client.level.getFluidState(supportPosition).isEmpty()
-				&& !support.getCollisionShape(client.level, supportPosition).isEmpty()
-				&& feet.getCollisionShape(client.level, feetPosition).isEmpty()
-				&& head.getCollisionShape(client.level, headPosition).isEmpty();
+		client.player.setXRot((float) -Math.toDegrees(Math.atan2(deltaY, horizontalDistance)));
 	}
 
-	private void faceVillager(Minecraft client, Villager villager) {
-		double deltaX = villager.getX() - client.player.getX();
-		double deltaY = villager.getEyeY() - client.player.getEyeY();
-		double deltaZ = villager.getZ() - client.player.getZ();
-		double horizontalDistance = Math.hypot(deltaX, deltaZ);
+	private void facePosition(Minecraft client, double targetX, double targetZ) {
+		double deltaX = targetX - client.player.getX();
+		double deltaZ = targetZ - client.player.getZ();
 		client.player.setYRot((float) (Math.toDegrees(Math.atan2(deltaZ, deltaX)) - 90.0));
-		client.player.setXRot((float) -Math.toDegrees(Math.atan2(deltaY, horizontalDistance)));
+		client.player.setXRot(0.0F);
 	}
 
 	private void skipUnreachableVillager(Minecraft client) {
@@ -430,6 +556,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		client.options.keyUp.setDown(false);
 		activeMenu = null;
 		activeVillager = null;
+		activePath = List.of();
+		activePathIndex = 0;
 		activeOfferIndex = -1;
 		refillAttempted = false;
 		waitTicks = settings.delayTicks();
