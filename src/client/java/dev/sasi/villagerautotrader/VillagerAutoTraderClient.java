@@ -58,6 +58,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private final Set<UUID> queuedVillagers = new HashSet<>();
 	private final Queue<Villager> pendingVillagers = new ArrayDeque<>();
 	private List<TradeRule> activeTradeRules = List.of();
+	private TradeRoute activeRoute;
+	private int routePointIndex;
+	private boolean waitedForRoutePointSearch;
 	private TradeState state = TradeState.STOPPED;
 	private int waitTicks;
 	private boolean forwardKeyWasDownBeforeAutomation;
@@ -123,10 +126,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 		while (tradeKey.consumeClick()) {
 			if (state == TradeState.STOPPED) {
-				client.setScreenAndShow(new TradeSetupScreen(
-						null,
+				client.setScreenAndShow(new RouteListScreen(
 						settings,
-						() -> startAutomation(client)
+						route -> startAutomation(client, route)
 				));
 			} else {
 				stopAutomation(client, true);
@@ -136,6 +138,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		switch (state) {
 			case SEEKING -> seekVillager(client);
 			case APPROACHING -> approachVillager(client);
+			case ROUTE_APPROACHING -> approachRoutePoint(client);
 			case WAITING_FOR_SCREEN -> waitForMerchantScreen(client);
 			case TRADING -> executeTrade(client);
 			case COOLDOWN -> waitForNextVillager();
@@ -144,11 +147,14 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 	}
 
-	private void startAutomation(Minecraft client) {
+	private void startAutomation(Minecraft client, TradeRoute route) {
 		visitedVillagers.clear();
 		queuedVillagers.clear();
 		pendingVillagers.clear();
-		activeTradeRules = settings.tradeRules();
+		activeRoute = route;
+		activeTradeRules = route == null ? settings.tradeRules() : route.tradeRules();
+		routePointIndex = 0;
+		waitedForRoutePointSearch = false;
 		waitTicks = 0;
 		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
 		client.options.keyUp.setDown(false);
@@ -164,8 +170,16 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activePath = List.of();
 		activePathIndex = 0;
 		tradeHintSent = false;
-		state = TradeState.SEEKING;
-		client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
+		if (activeRoute == null) {
+			state = TradeState.SEEKING;
+			client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
+		} else {
+			beginRoutePoint(client);
+			client.player.sendSystemMessage(Component.translatable(
+					"message.villager_auto_trader.started_route",
+					activeRoute.name()
+			));
+		}
 	}
 
 	private void stopAutomation(Minecraft client, boolean notify) {
@@ -183,6 +197,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activePathIndex = 0;
 		activeOfferIndex = -1;
 		activeTradeRules = List.of();
+		activeRoute = null;
+		routePointIndex = 0;
+		waitedForRoutePointSearch = false;
 		refillAttempted = false;
 		visitedVillagers.clear();
 		queuedVillagers.clear();
@@ -218,6 +235,15 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			}
 		}
 		if (villager == null) {
+			if (activeRoute != null) {
+				if (!waitedForRoutePointSearch) {
+					waitedForRoutePointSearch = true;
+					waitTicks = SEARCH_INTERVAL_TICKS;
+				} else {
+					advanceRoutePoint();
+				}
+				return;
+			}
 			waitTicks = SEARCH_INTERVAL_TICKS;
 			return;
 		}
@@ -235,7 +261,23 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	}
 
 	private void refreshVillagerQueue(Minecraft client) {
-		AABB searchArea = client.player.getBoundingBox().inflate(VILLAGER_SEARCH_RADIUS);
+		double centerX = client.player.getX();
+		double centerY = client.player.getY();
+		double centerZ = client.player.getZ();
+		if (activeRoute != null) {
+			TradeRoute.Point point = activeRoute.points().get(routePointIndex);
+			centerX = point.x() + 0.5;
+			centerY = point.y() + 0.5;
+			centerZ = point.z() + 0.5;
+		}
+		AABB searchArea = new AABB(
+				centerX - VILLAGER_SEARCH_RADIUS,
+				centerY - VILLAGER_SEARCH_RADIUS,
+				centerZ - VILLAGER_SEARCH_RADIUS,
+				centerX + VILLAGER_SEARCH_RADIUS,
+				centerY + VILLAGER_SEARCH_RADIUS,
+				centerZ + VILLAGER_SEARCH_RADIUS
+		);
 		List<Villager> candidates = new ArrayList<>();
 		for (Villager villager : client.level.getEntitiesOfClass(
 				Villager.class,
@@ -244,8 +286,12 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 						&& !visitedVillagers.contains(candidate.getUUID())
 						&& !queuedVillagers.contains(candidate.getUUID())
 						&& matchesSelectedProfession(candidate)
+						&& belongsToCurrentRoutePoint(candidate)
 		)) {
-			if (client.player.distanceToSqr(villager) <= VILLAGER_SEARCH_RADIUS_SQUARED) {
+			double dx = villager.getX() - centerX;
+			double dy = villager.getY() - centerY;
+			double dz = villager.getZ() - centerZ;
+			if (dx * dx + dy * dy + dz * dz <= VILLAGER_SEARCH_RADIUS_SQUARED) {
 				candidates.add(villager);
 			}
 		}
@@ -345,6 +391,32 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		return false;
 	}
 
+	private boolean belongsToCurrentRoutePoint(Villager villager) {
+		if (activeRoute == null) {
+			return true;
+		}
+
+		TradeRoute.Point currentPoint = activeRoute.points().get(routePointIndex);
+		double currentDistance = distanceSquaredToRoutePoint(villager, currentPoint);
+		for (int index = 0; index < activeRoute.points().size(); index++) {
+			if (index == routePointIndex) {
+				continue;
+			}
+			double otherDistance = distanceSquaredToRoutePoint(villager, activeRoute.points().get(index));
+			if (otherDistance < currentDistance || otherDistance == currentDistance && index < routePointIndex) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private double distanceSquaredToRoutePoint(Villager villager, TradeRoute.Point point) {
+		double dx = villager.getX() - (point.x() + 0.5);
+		double dy = villager.getY() - (point.y() + 0.5);
+		double dz = villager.getZ() - (point.z() + 0.5);
+		return dx * dx + dy * dy + dz * dz;
+	}
+
 	private List<BlockPos> findPathToVillager(Minecraft client, Villager villager) {
 		BlockPos start = BlockPos.containing(
 				client.player.getX(),
@@ -375,6 +447,157 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		return List.of();
+	}
+
+	private List<BlockPos> findPathToRoutePoint(Minecraft client, TradeRoute.Point point) {
+		BlockPos start = BlockPos.containing(
+				client.player.getX(),
+				client.player.getY() + 0.1,
+				client.player.getZ()
+		);
+		BlockPos target = new BlockPos(point.x(), point.y(), point.z());
+		boolean targetInRange = isWithinSearchRadius(start, target);
+		BlockPos closest = start;
+		double closestDistance = horizontalDistanceSquared(start, target);
+
+		Queue<BlockPos> frontier = new ArrayDeque<>();
+		Map<BlockPos, BlockPos> previous = new HashMap<>();
+		Set<BlockPos> visited = new HashSet<>();
+		frontier.add(start);
+		visited.add(start);
+
+		while (!frontier.isEmpty()) {
+			BlockPos current = frontier.remove();
+			if (current.equals(target)) {
+				return buildPath(start, current, previous);
+			}
+
+			double distance = horizontalDistanceSquared(current, target);
+			if (distance < closestDistance) {
+				closest = current;
+				closestDistance = distance;
+			}
+
+			addWalkableNeighbor(client, start, current.east(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.west(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.south(), current, frontier, previous, visited);
+			addWalkableNeighbor(client, start, current.north(), current, frontier, previous, visited);
+		}
+
+		if (targetInRange || closest.equals(start)) {
+			return List.of();
+		}
+		return buildPath(start, closest, previous);
+	}
+
+	private double horizontalDistanceSquared(BlockPos first, BlockPos second) {
+		double dx = first.getX() - second.getX();
+		double dz = first.getZ() - second.getZ();
+		return dx * dx + dz * dz;
+	}
+
+	private void beginRoutePoint(Minecraft client) {
+		TradeRoute.Point point = activeRoute.points().get(routePointIndex);
+		BlockPos target = new BlockPos(point.x(), point.y(), point.z());
+		if (atRoutePoint(client, target)) {
+			arriveAtRoutePoint(point);
+			return;
+		}
+		client.options.keyUp.setDown(false);
+		activePath = findPathToRoutePoint(client, point);
+		activePathIndex = 0;
+		state = TradeState.ROUTE_APPROACHING;
+		if (activePath.isEmpty()) {
+			skipRoutePoint(client);
+		}
+	}
+
+	private void approachRoutePoint(Minecraft client) {
+		TradeRoute.Point point = activeRoute.points().get(routePointIndex);
+		BlockPos target = new BlockPos(point.x(), point.y(), point.z());
+		if (atRoutePoint(client, target)) {
+			client.options.keyUp.setDown(false);
+			arriveAtRoutePoint(point);
+			return;
+		}
+		if (!client.mouseHandler.isMouseGrabbed()) {
+			client.options.keyUp.setDown(false);
+			return;
+		}
+		if (waitTicks > 0) {
+			waitTicks--;
+			return;
+		}
+		if (client.player.horizontalCollision) {
+			skipRoutePoint(client);
+			return;
+		}
+		if (activePathIndex >= activePath.size()) {
+			beginRoutePoint(client);
+			return;
+		}
+
+		BlockPos waypoint = activePath.get(activePathIndex);
+		if (!isWalkablePosition(client, waypoint)) {
+			skipRoutePoint(client);
+			return;
+		}
+		double waypointX = waypoint.getX() + 0.5;
+		double waypointZ = waypoint.getZ() + 0.5;
+		if (Math.hypot(client.player.getX() - waypointX, client.player.getZ() - waypointZ) < 0.2) {
+			activePathIndex++;
+			return;
+		}
+		facePosition(client, waypointX, waypointZ);
+		client.options.keyUp.setDown(true);
+	}
+
+	private boolean atRoutePoint(Minecraft client, BlockPos target) {
+		BlockPos playerPosition = BlockPos.containing(
+				client.player.getX(),
+				client.player.getY() + 0.1,
+				client.player.getZ()
+		);
+		return playerPosition.equals(target);
+	}
+
+	private void arriveAtRoutePoint(TradeRoute.Point point) {
+		traversalOriginX = point.x() + 0.5;
+		traversalOriginZ = point.z() + 0.5;
+		double yaw = Math.toRadians(point.yaw());
+		traversalForwardX = -Math.sin(yaw);
+		traversalForwardZ = Math.cos(yaw);
+		traversalLateralX = Math.cos(yaw);
+		traversalLateralZ = Math.sin(yaw);
+		firstRowLateral = Double.NaN;
+		firstVillagerId = null;
+		waitedForRoutePointSearch = false;
+		activePath = List.of();
+		activePathIndex = 0;
+		waitTicks = 0;
+		state = TradeState.SEEKING;
+	}
+
+	private void skipRoutePoint(Minecraft client) {
+		client.options.keyUp.setDown(false);
+		client.player.sendSystemMessage(Component.translatable(
+				"message.villager_auto_trader.route_point_unreachable"
+		));
+		advanceRoutePoint();
+		waitTicks = SEARCH_INTERVAL_TICKS;
+	}
+
+	private void advanceRoutePoint() {
+		pendingVillagers.clear();
+		queuedVillagers.clear();
+		activePath = List.of();
+		activePathIndex = 0;
+		routePointIndex++;
+		if (routePointIndex >= activeRoute.points().size()) {
+			routePointIndex = 0;
+			visitedVillagers.clear();
+		}
+		state = TradeState.ROUTE_APPROACHING;
 	}
 
 	private Set<BlockPos> findInteractionPositions(Minecraft client, Villager villager, int feetY) {
@@ -776,6 +999,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		STOPPED,
 		SEEKING,
 		APPROACHING,
+		ROUTE_APPROACHING,
 		WAITING_FOR_SCREEN,
 		TRADING,
 		COOLDOWN

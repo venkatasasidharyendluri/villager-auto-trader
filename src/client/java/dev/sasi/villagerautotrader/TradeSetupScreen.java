@@ -2,24 +2,37 @@ package dev.sasi.villagerautotrader;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.core.BlockPos;
 
 final class TradeSetupScreen extends Screen {
 	private final Screen parent;
 	private final TraderSettings settings;
-	private final Runnable startTrading;
+	private final Consumer<TradeRoute> startTrading;
 	private final List<TradeRule> rules;
+	private TradeRoute route;
+	private EditBox routeNameBox;
 
-	TradeSetupScreen(Screen parent, TraderSettings settings, Runnable startTrading) {
-		super(Component.translatable("screen.villager_auto_trader.choose_trades"));
+	TradeSetupScreen(
+			Screen parent,
+			TraderSettings settings,
+			TradeRoute route,
+			Consumer<TradeRoute> startTrading
+	) {
+		super(Component.translatable(route == null
+				? "screen.villager_auto_trader.choose_trades"
+				: "screen.villager_auto_trader.edit_route"));
 		this.parent = parent;
 		this.settings = settings;
 		this.startTrading = startTrading;
-		this.rules = validSavedRules(settings.tradeRules());
+		this.route = route;
+		this.rules = validSavedRules(route == null ? settings.tradeRules() : route.tradeRules());
 	}
 
 	@Override
@@ -27,6 +40,18 @@ final class TradeSetupScreen extends Screen {
 		int centerX = width / 2;
 		int rowY = 58;
 		int rowSpacing = 38;
+		if (route != null) {
+			routeNameBox = addRenderableWidget(new EditBox(
+					font,
+					centerX - 150,
+					27,
+					300,
+					20,
+					Component.translatable("screen.villager_auto_trader.route_name")
+			));
+			routeNameBox.setMaxLength(TraderSettings.MAX_ROUTE_NAME_LENGTH);
+			routeNameBox.setValue(route.name());
+		}
 
 		for (int index = 0; index < rules.size(); index++) {
 			TradeRule rule = rules.get(index);
@@ -56,21 +81,52 @@ final class TradeSetupScreen extends Screen {
 				.build());
 		addRuleButton.active = rules.size() < TraderSettings.MAX_TRADE_RULES;
 
+		int startY = controlsY + 34;
+		if (route != null) {
+			addRenderableWidget(Button.builder(
+							Component.translatable(
+									"screen.villager_auto_trader.add_route_point",
+									route.points().size()
+							),
+							button -> addRoutePoint()
+					)
+					.bounds(centerX - 150, startY, 145, 22)
+					.build());
+			Button removePointButton = addRenderableWidget(Button.builder(
+							Component.translatable("screen.villager_auto_trader.remove_route_point"),
+							button -> removeRoutePoint()
+					)
+					.bounds(centerX + 5, startY, 145, 22)
+					.build());
+			removePointButton.active = !route.points().isEmpty();
+			startY += 34;
+		}
+
 		Button startButton = addRenderableWidget(Button.builder(
-						Component.translatable("screen.villager_auto_trader.start"),
+						Component.translatable(route == null
+								? "screen.villager_auto_trader.start"
+								: "screen.villager_auto_trader.start_route"),
 						button -> start()
 				)
-				.bounds(centerX - 105, controlsY + 34, 100, 22)
+				.bounds(centerX - 105, startY, 100, 22)
 				.build());
-		startButton.active = !rules.isEmpty() && rules.stream().allMatch(TradeRule::isConfigured);
+		startButton.active = !rules.isEmpty()
+				&& rules.stream().allMatch(TradeRule::isConfigured)
+				&& (route == null || !route.points().isEmpty());
 
-		addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
-				.bounds(centerX + 5, controlsY + 34, 100, 22)
+		addRenderableWidget(Button.builder(
+						Component.translatable(route == null ? "gui.cancel" : "gui.done"),
+						button -> onClose()
+				)
+				.bounds(centerX + 5, startY, 100, 22)
 				.build());
 	}
 
 	@Override
 	public void onClose() {
+		if (!saveRoute()) {
+			return;
+		}
 		Minecraft.getInstance().setScreenAndShow(parent);
 	}
 
@@ -112,10 +168,70 @@ final class TradeSetupScreen extends Screen {
 		if (rules.isEmpty() || rules.stream().anyMatch(rule -> !rule.isConfigured())) {
 			return;
 		}
-		settings.setTradeRules(rules);
-		settings.save();
-		startTrading.run();
-		Minecraft.getInstance().setScreenAndShow(parent);
+		if (route == null) {
+			settings.setTradeRules(rules);
+			settings.save();
+		} else if (!saveRoute()) {
+			return;
+		}
+		startTrading.accept(route);
+		Minecraft.getInstance().setScreenAndShow(null);
+	}
+
+	private void addRoutePoint() {
+		Minecraft client = Minecraft.getInstance();
+		if (route.points().size() >= TraderSettings.MAX_ROUTE_POINTS) {
+			if (client.player != null) {
+				client.player.sendSystemMessage(
+						Component.translatable("message.villager_auto_trader.route_point_limit")
+				);
+			}
+			return;
+		}
+		if (client.player == null || !saveRoute()) {
+			return;
+		}
+		BlockPos position = BlockPos.containing(client.player.getX(), client.player.getY(), client.player.getZ());
+		List<TradeRoute.Point> points = new ArrayList<>(route.points());
+		points.add(new TradeRoute.Point(
+				position.getX(),
+				position.getY(),
+				position.getZ(),
+				client.player.getYRot()
+		));
+		route = route.withPoints(points);
+		settings.saveRoute(route);
+		rebuildWidgets();
+	}
+
+	private void removeRoutePoint() {
+		if (route.points().isEmpty() || !saveRoute()) {
+			return;
+		}
+		List<TradeRoute.Point> points = new ArrayList<>(route.points());
+		points.removeLast();
+		route = route.withPoints(points);
+		settings.saveRoute(route);
+		rebuildWidgets();
+	}
+
+	private boolean saveRoute() {
+		if (route == null) {
+			return true;
+		}
+		String name = routeNameBox == null ? route.name() : routeNameBox.getValue().trim();
+		if (!settings.canSaveRouteName(name, route.id())) {
+			Minecraft client = Minecraft.getInstance();
+			if (client.player != null) {
+				client.player.sendSystemMessage(
+						Component.translatable("message.villager_auto_trader.invalid_route_name")
+				);
+			}
+			return false;
+		}
+		route = route.withName(name).withTradeRules(rules);
+		settings.saveRoute(route);
+		return true;
 	}
 
 	private Component professionLabel(TradeRule rule) {
