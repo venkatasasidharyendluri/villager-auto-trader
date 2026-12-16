@@ -24,10 +24,13 @@ final class TraderSettings {
 	private static final String DELAY_KEY = "villagerDelayTicks";
 	private static final String CLOSE_DELAY_KEY = "emptyResultCloseTicks";
 	private static final String TRADE_COUNT_KEY = "tradeCount";
+	private static final String SEARCH_RADIUS_KEY = "villagerSearchRadius";
 	static final int MAX_TRADE_RULES = 5;
 	static final int MAX_ROUTES = 100;
 	static final int MAX_ROUTE_POINTS = 64;
 	static final int MAX_ROUTE_NAME_LENGTH = 32;
+	static final int MIN_SEARCH_RADIUS = 1;
+	static final int MAX_SEARCH_RADIUS = 32;
 	static final int MIN_DELAY_TICKS = 10;
 	static final int MAX_DELAY_TICKS = 200;
 	static final int MIN_CLOSE_DELAY_TICKS = 2;
@@ -36,6 +39,7 @@ final class TraderSettings {
 	private final Path configFile;
 	private int delayTicks = 30;
 	private int closeDelayTicks = 5;
+	private int searchRadius = 3;
 	private List<TradeRule> tradeRules = defaultTradeRules();
 	private final List<TradeRoute> routes = new ArrayList<>();
 
@@ -63,6 +67,15 @@ final class TraderSettings {
 
 	List<TradeRule> tradeRules() {
 		return List.copyOf(tradeRules);
+	}
+
+	int searchRadius() {
+		return searchRadius;
+	}
+
+	double normalizedSearchRadius() {
+		return (searchRadius - MIN_SEARCH_RADIUS)
+				/ (double) (MAX_SEARCH_RADIUS - MIN_SEARCH_RADIUS);
 	}
 
 	void setTradeRules(List<TradeRule> tradeRules) {
@@ -99,7 +112,7 @@ final class TraderSettings {
 		if (!canCreateRoute(trimmedName)) {
 			throw new IllegalArgumentException("Invalid or duplicate route name");
 		}
-		TradeRoute route = new TradeRoute(UUID.randomUUID().toString(), trimmedName, tradeRules, List.of());
+		TradeRoute route = new TradeRoute(UUID.randomUUID().toString(), trimmedName, tradeRules, List.of(), true);
 		routes.add(route);
 		save();
 		return route;
@@ -143,6 +156,10 @@ final class TraderSettings {
 		);
 	}
 
+	void setSearchRadius(int searchRadius) {
+		this.searchRadius = Math.clamp(searchRadius, MIN_SEARCH_RADIUS, MAX_SEARCH_RADIUS);
+	}
+
 	String formattedDelay() {
 		return String.format(java.util.Locale.ROOT, "%.1f", delayTicks / 20.0);
 	}
@@ -155,6 +172,7 @@ final class TraderSettings {
 		Properties properties = new Properties();
 		properties.setProperty(DELAY_KEY, Integer.toString(delayTicks));
 		properties.setProperty(CLOSE_DELAY_KEY, Integer.toString(closeDelayTicks));
+		properties.setProperty(SEARCH_RADIUS_KEY, Integer.toString(searchRadius));
 		properties.setProperty(TRADE_COUNT_KEY, Integer.toString(tradeRules.size()));
 		writeTradeRules(properties, "trade.", tradeRules);
 
@@ -164,6 +182,7 @@ final class TraderSettings {
 			String prefix = "route." + index + ".";
 			properties.setProperty(prefix + "id", route.id());
 			properties.setProperty(prefix + "name", route.name());
+			properties.setProperty(prefix + "autoWalk", Boolean.toString(route.autoWalk()));
 			properties.setProperty(prefix + "point.count", Integer.toString(route.points().size()));
 			for (int pointIndex = 0; pointIndex < route.points().size(); pointIndex++) {
 				TradeRoute.Point point = route.points().get(pointIndex);
@@ -207,6 +226,10 @@ final class TraderSettings {
 						MAX_CLOSE_DELAY_TICKS
 				);
 			}
+			String configuredSearchRadius = properties.getProperty(SEARCH_RADIUS_KEY);
+			if (configuredSearchRadius != null) {
+				setSearchRadius(Integer.parseInt(configuredSearchRadius));
+			}
 
 			String configuredTradeCount = properties.getProperty(TRADE_COUNT_KEY);
 			if (configuredTradeCount != null) {
@@ -235,8 +258,14 @@ final class TraderSettings {
 			try {
 				String id = properties.getProperty(prefix + "id");
 				String name = properties.getProperty(prefix + "name");
+				String configuredAutoWalk = properties.getProperty(prefix + "autoWalk", "true");
 				if (id == null || name == null || name.isBlank() || name.length() > MAX_ROUTE_NAME_LENGTH) {
 					LOGGER.warn("Skipping invalid route {} in {}", index, configFile);
+					continue;
+				}
+				if (!configuredAutoWalk.equalsIgnoreCase("true")
+						&& !configuredAutoWalk.equalsIgnoreCase("false")) {
+					LOGGER.warn("Skipping route {} with invalid walking mode in {}", index, configFile);
 					continue;
 				}
 
@@ -270,7 +299,7 @@ final class TraderSettings {
 					LOGGER.warn("Skipping duplicate route {} in {}", name, configFile);
 					continue;
 				}
-				routes.add(new TradeRoute(id, name, routeRules, points));
+				routes.add(new TradeRoute(id, name, routeRules, points, Boolean.parseBoolean(configuredAutoWalk)));
 			} catch (NumberFormatException exception) {
 				LOGGER.warn("Skipping invalid route {} in {}", index, configFile, exception);
 			}

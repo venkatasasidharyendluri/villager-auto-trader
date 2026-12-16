@@ -12,6 +12,8 @@ final class TraderSettingsScreen extends Screen {
 			(TraderSettings.MAX_DELAY_TICKS - TraderSettings.MIN_DELAY_TICKS) / DELAY_TICK_STEPS;
 	private static final int CLOSE_DELAY_STEPS =
 			TraderSettings.MAX_CLOSE_DELAY_TICKS - TraderSettings.MIN_CLOSE_DELAY_TICKS;
+	private static final int SEARCH_RADIUS_STEPS =
+			TraderSettings.MAX_SEARCH_RADIUS - TraderSettings.MIN_SEARCH_RADIUS;
 
 	private final Screen parent;
 	private final TraderSettings settings;
@@ -26,6 +28,26 @@ final class TraderSettingsScreen extends Screen {
 	protected void init() {
 		int centerX = width / 2;
 		int delayY = height / 2 - 32;
+
+		addRenderableWidget(new AbstractSliderButton(
+				centerX - 150,
+				delayY - 36,
+				300,
+				20,
+				searchRadiusLabel(),
+				settings.normalizedSearchRadius()
+		) {
+			@Override
+			protected void updateMessage() {
+				setMessage(searchRadiusLabel());
+			}
+
+			@Override
+			protected void applyValue() {
+				int step = (int) Math.round(value * SEARCH_RADIUS_STEPS);
+				settings.setSearchRadius(TraderSettings.MIN_SEARCH_RADIUS + step);
+			}
+		});
 
 		addRenderableWidget(new AbstractSliderButton(
 				centerX - 150,
@@ -88,6 +110,13 @@ final class TraderSettingsScreen extends Screen {
 		return Component.translatable(
 				"screen.villager_auto_trader.delay",
 				settings.formattedDelay()
+		);
+	}
+
+	private Component searchRadiusLabel() {
+		return Component.translatable(
+				"screen.villager_auto_trader.search_radius",
+				settings.searchRadius()
 		);
 	}
 

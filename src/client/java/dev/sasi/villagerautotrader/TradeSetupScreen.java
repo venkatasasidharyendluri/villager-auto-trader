@@ -8,8 +8,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 
 final class TradeSetupScreen extends Screen {
 	private final Screen parent;
@@ -112,7 +112,7 @@ final class TradeSetupScreen extends Screen {
 				.build());
 		startButton.active = !rules.isEmpty()
 				&& rules.stream().allMatch(TradeRule::isConfigured)
-				&& (route == null || !route.points().isEmpty());
+				&& (route == null || !route.autoWalk() || !route.points().isEmpty());
 
 		addRenderableWidget(Button.builder(
 						Component.translatable(route == null ? "gui.cancel" : "gui.done"),

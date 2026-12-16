@@ -47,9 +47,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private static final int MAX_OPEN_TICKS = 40;
 	private static final int SEARCH_INTERVAL_TICKS = 10;
 	private static final int TRADE_RESULT_SLOT = 2;
-	private static final double VILLAGER_SEARCH_RADIUS = 32.0;
-	private static final double VILLAGER_SEARCH_RADIUS_SQUARED =
-			VILLAGER_SEARCH_RADIUS * VILLAGER_SEARCH_RADIUS;
+	private static final double NAVIGATION_RADIUS = 32.0;
+	private static final double NAVIGATION_RADIUS_SQUARED = NAVIGATION_RADIUS * NAVIGATION_RADIUS;
 	private static final double VILLAGER_INTERACTION_DISTANCE_SQUARED = 9.0;
 	private static TraderSettings settings;
 
@@ -80,6 +79,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private int activeOfferIndex = -1;
 	private boolean refillAttempted;
 	private boolean tradeHintSent;
+	private UUID lastManualRangeHintVillager;
 
 	@Override
 	public void onInitializeClient() {
@@ -155,6 +155,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activeTradeRules = route == null ? settings.tradeRules() : route.tradeRules();
 		routePointIndex = 0;
 		waitedForRoutePointSearch = false;
+		lastManualRangeHintVillager = null;
 		waitTicks = 0;
 		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
 		client.options.keyUp.setDown(false);
@@ -173,10 +174,16 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		if (activeRoute == null) {
 			state = TradeState.SEEKING;
 			client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
-		} else {
+		} else if (activeRoute.autoWalk()) {
 			beginRoutePoint(client);
 			client.player.sendSystemMessage(Component.translatable(
 					"message.villager_auto_trader.started_route",
+					activeRoute.name()
+			));
+		} else {
+			state = TradeState.SEEKING;
+			client.player.sendSystemMessage(Component.translatable(
+					"message.villager_auto_trader.started_manual_route",
 					activeRoute.name()
 			));
 		}
@@ -200,6 +207,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activeRoute = null;
 		routePointIndex = 0;
 		waitedForRoutePointSearch = false;
+		lastManualRangeHintVillager = null;
 		refillAttempted = false;
 		visitedVillagers.clear();
 		queuedVillagers.clear();
@@ -218,6 +226,11 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 		if (waitTicks > 0) {
 			waitTicks--;
+			return;
+		}
+
+		if (activeRoute != null && !activeRoute.autoWalk()) {
+			seekAimedVillager(client);
 			return;
 		}
 
@@ -260,10 +273,46 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		waitTicks = 0;
 	}
 
+	private void seekAimedVillager(Minecraft client) {
+		if (!(client.hitResult instanceof EntityHitResult hit)
+				|| !(hit.getEntity() instanceof Villager villager)
+				|| !villager.isAlive()
+				|| visitedVillagers.contains(villager.getUUID())
+				|| !matchesSelectedProfession(villager)) {
+			waitTicks = SEARCH_INTERVAL_TICKS;
+			return;
+		}
+
+		if (!canInteractWithVillager(client, villager)) {
+			if (!villager.getUUID().equals(lastManualRangeHintVillager)) {
+				client.player.sendSystemMessage(Component.translatable(
+						"message.villager_auto_trader.manual_target_out_of_range"
+				));
+				lastManualRangeHintVillager = villager.getUUID();
+			}
+			waitTicks = SEARCH_INTERVAL_TICKS;
+			return;
+		}
+
+		lastManualRangeHintVillager = null;
+		visitedVillagers.add(villager.getUUID());
+		activeVillager = villager;
+		client.gameMode.interact(
+				client.player,
+				villager,
+				new EntityHitResult(villager),
+				InteractionHand.MAIN_HAND
+		);
+		state = TradeState.WAITING_FOR_SCREEN;
+		waitTicks = 0;
+	}
+
 	private void refreshVillagerQueue(Minecraft client) {
 		double centerX = client.player.getX();
 		double centerY = client.player.getY();
 		double centerZ = client.player.getZ();
+		double searchRadius = settings.searchRadius();
+		double searchRadiusSquared = searchRadius * searchRadius;
 		if (activeRoute != null) {
 			TradeRoute.Point point = activeRoute.points().get(routePointIndex);
 			centerX = point.x() + 0.5;
@@ -271,12 +320,12 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			centerZ = point.z() + 0.5;
 		}
 		AABB searchArea = new AABB(
-				centerX - VILLAGER_SEARCH_RADIUS,
-				centerY - VILLAGER_SEARCH_RADIUS,
-				centerZ - VILLAGER_SEARCH_RADIUS,
-				centerX + VILLAGER_SEARCH_RADIUS,
-				centerY + VILLAGER_SEARCH_RADIUS,
-				centerZ + VILLAGER_SEARCH_RADIUS
+				centerX - searchRadius,
+				centerY - searchRadius,
+				centerZ - searchRadius,
+				centerX + searchRadius,
+				centerY + searchRadius,
+				centerZ + searchRadius
 		);
 		List<Villager> candidates = new ArrayList<>();
 		for (Villager villager : client.level.getEntitiesOfClass(
@@ -291,7 +340,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			double dx = villager.getX() - centerX;
 			double dy = villager.getY() - centerY;
 			double dz = villager.getZ() - centerZ;
-			if (dx * dx + dy * dy + dz * dz <= VILLAGER_SEARCH_RADIUS_SQUARED) {
+			if (dx * dx + dy * dy + dz * dz <= searchRadiusSquared) {
 				candidates.add(villager);
 			}
 		}
@@ -363,7 +412,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		double forwardDistance = forwardProjection(villager) - firstVillagerForward;
 		return forwardDistance >= 0.0
 				? forwardDistance
-				: VILLAGER_SEARCH_RADIUS + Math.abs(forwardDistance);
+				: NAVIGATION_RADIUS + Math.abs(forwardDistance);
 	}
 
 	private double rowLateral(List<Villager> row) {
@@ -456,7 +505,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 				client.player.getZ()
 		);
 		BlockPos target = new BlockPos(point.x(), point.y(), point.z());
-		boolean targetInRange = isWithinSearchRadius(start, target);
+		boolean targetInRange = isWithinNavigationRadius(start, target);
 		BlockPos closest = start;
 		double closestDistance = horizontalDistanceSquared(start, target);
 
@@ -643,7 +692,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			Set<BlockPos> visited
 	) {
 		if (visited.contains(neighbor)
-				|| !isWithinSearchRadius(start, neighbor)
+				|| !isWithinNavigationRadius(start, neighbor)
 				|| !isWalkablePosition(client, neighbor)) {
 			return;
 		}
@@ -653,10 +702,10 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		frontier.add(neighbor);
 	}
 
-	private boolean isWithinSearchRadius(BlockPos start, BlockPos position) {
+	private boolean isWithinNavigationRadius(BlockPos start, BlockPos position) {
 		double dx = position.getX() + 0.5 - (start.getX() + 0.5);
 		double dz = position.getZ() + 0.5 - (start.getZ() + 0.5);
-		return dx * dx + dz * dz <= VILLAGER_SEARCH_RADIUS_SQUARED;
+		return dx * dx + dz * dz <= NAVIGATION_RADIUS_SQUARED;
 	}
 
 	private boolean isWalkablePosition(Minecraft client, BlockPos feetPosition) {
@@ -705,7 +754,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (!activeVillager.isAlive()
-				|| client.player.distanceToSqr(activeVillager) > VILLAGER_SEARCH_RADIUS_SQUARED) {
+				|| client.player.distanceToSqr(activeVillager) > NAVIGATION_RADIUS_SQUARED) {
 			beginCooldown(client);
 			return;
 		}
