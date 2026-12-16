@@ -1,10 +1,10 @@
 # Villager Auto Trader
 
-**Version 3.0.1** · By Sasi Chowdary
+**Version 3.0.2** · By Sasi Chowdary
 
 Client-side Fabric mod for Minecraft Java 26.3. Press the start key (default **G**, rebindable in **Options > Controls**) to open the trade editor. Configure up to five rules by choosing from offers available to each villager profession. The offer picker does not list unrelated items; it includes both payment items when an offer requires two (for example, emeralds plus a book). Enchanted-book offers can be filtered by enchantment and level, such as **Unbreaking III**. It uses live trade data when available and includes a bundled catalog of Minecraft 26.3 vanilla offers for multiplayer clients that do not receive trade registries.
 
-After starting, the mod searches loaded villagers within 32 blocks and approaches the nearest villager whose profession matches a selected rule (or any villager when a rule uses **Any**). It plans walking routes over flat, supported ground and can navigate around obstacles or through an open stall entrance. It does not jump or break/place blocks. If a villager is unreachable, it skips that villager and tries another. It trades matching offers, then moves to the next villager. When no unvisited matching villager is nearby, it keeps searching until you press the start key again to stop.
+After starting, the mod searches loaded villagers within 32 blocks and queues those whose profession matches a selected rule (or any villager when a rule uses **Any**). Face down the first row before starting: it visits that row in order, then proceeds row by row instead of choosing the nearest villager each time. It plans walking routes over flat, supported ground and can navigate around obstacles or through an open stall entrance. It does not jump or break/place blocks. If a villager is unreachable, it skips that villager and continues. When the current queue is empty, it searches for newly loaded matching villagers until you press the start key again to stop.
 
 With one rule selected, it repeats that offer directly without rescanning other offers after each trade. With multiple rules, it selects any matching offer you can currently afford, so one trade can supply items (such as emeralds) for another selected offer. It refills payment slots from your inventory, including across stacks, and continues until no selected offer can trade or the offers are out of stock.
 

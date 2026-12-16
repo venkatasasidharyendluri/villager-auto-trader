@@ -2,6 +2,7 @@ package dev.sasi.villagerautotrader;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -54,10 +55,21 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private KeyMapping tradeKey;
 	private final Set<UUID> visitedVillagers = new HashSet<>();
+	private final Set<UUID> queuedVillagers = new HashSet<>();
+	private final Queue<Villager> pendingVillagers = new ArrayDeque<>();
 	private List<TradeRule> activeTradeRules = List.of();
 	private TradeState state = TradeState.STOPPED;
 	private int waitTicks;
 	private boolean forwardKeyWasDownBeforeAutomation;
+	private double traversalOriginX;
+	private double traversalOriginZ;
+	private double traversalForwardX;
+	private double traversalForwardZ;
+	private double traversalLateralX;
+	private double traversalLateralZ;
+	private double firstRowLateral = Double.NaN;
+	private double firstVillagerForward;
+	private UUID firstVillagerId;
 	private MerchantMenu activeMenu;
 	private Villager activeVillager;
 	private List<BlockPos> activePath = List.of();
@@ -134,10 +146,21 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private void startAutomation(Minecraft client) {
 		visitedVillagers.clear();
+		queuedVillagers.clear();
+		pendingVillagers.clear();
 		activeTradeRules = settings.tradeRules();
 		waitTicks = 0;
 		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
 		client.options.keyUp.setDown(false);
+		traversalOriginX = client.player.getX();
+		traversalOriginZ = client.player.getZ();
+		double yaw = Math.toRadians(client.player.getYRot());
+		traversalForwardX = -Math.sin(yaw);
+		traversalForwardZ = Math.cos(yaw);
+		traversalLateralX = Math.cos(yaw);
+		traversalLateralZ = Math.sin(yaw);
+		firstRowLateral = Double.NaN;
+		firstVillagerId = null;
 		activePath = List.of();
 		activePathIndex = 0;
 		tradeHintSent = false;
@@ -162,6 +185,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activeTradeRules = List.of();
 		refillAttempted = false;
 		visitedVillagers.clear();
+		queuedVillagers.clear();
+		pendingVillagers.clear();
 		if (notify && wasActive && client.player != null) {
 			client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.stopped"));
 		}
@@ -179,7 +204,19 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			return;
 		}
 
-		Villager villager = findNearestVillager(client);
+		if (pendingVillagers.isEmpty()) {
+			refreshVillagerQueue(client);
+		}
+
+		Villager villager = null;
+		while (!pendingVillagers.isEmpty()) {
+			Villager candidate = pendingVillagers.remove();
+			queuedVillagers.remove(candidate.getUUID());
+			if (candidate.isAlive() && !visitedVillagers.contains(candidate.getUUID())) {
+				villager = candidate;
+				break;
+			}
+		}
 		if (villager == null) {
 			waitTicks = SEARCH_INTERVAL_TICKS;
 			return;
@@ -197,26 +234,104 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		waitTicks = 0;
 	}
 
-	private Villager findNearestVillager(Minecraft client) {
+	private void refreshVillagerQueue(Minecraft client) {
 		AABB searchArea = client.player.getBoundingBox().inflate(VILLAGER_SEARCH_RADIUS);
-		Villager nearest = null;
-		double nearestDistance = VILLAGER_SEARCH_RADIUS_SQUARED;
-
+		List<Villager> candidates = new ArrayList<>();
 		for (Villager villager : client.level.getEntitiesOfClass(
 				Villager.class,
 				searchArea,
 				candidate -> candidate.isAlive()
 						&& !visitedVillagers.contains(candidate.getUUID())
+						&& !queuedVillagers.contains(candidate.getUUID())
 						&& matchesSelectedProfession(candidate)
 		)) {
-			double distance = client.player.distanceToSqr(villager);
-			if (distance <= nearestDistance) {
-				nearest = villager;
-				nearestDistance = distance;
+			if (client.player.distanceToSqr(villager) <= VILLAGER_SEARCH_RADIUS_SQUARED) {
+				candidates.add(villager);
 			}
 		}
 
-		return nearest;
+		if (candidates.isEmpty()) {
+			return;
+		}
+
+		if (Double.isNaN(firstRowLateral)) {
+			Villager firstVillager = candidates.stream()
+					.min(Comparator.comparingDouble(client.player::distanceToSqr))
+					.orElseThrow();
+			firstRowLateral = lateralProjection(firstVillager);
+			firstVillagerForward = forwardProjection(firstVillager);
+			firstVillagerId = firstVillager.getUUID();
+		}
+
+		for (Villager villager : orderVillagersRowMajor(candidates)) {
+			queuedVillagers.add(villager.getUUID());
+			pendingVillagers.add(villager);
+		}
+	}
+
+	private List<Villager> orderVillagersRowMajor(List<Villager> villagers) {
+		List<Villager> lateralOrder = new ArrayList<>(villagers);
+		lateralOrder.sort(Comparator.comparingDouble(this::lateralProjection));
+
+		List<List<Villager>> rows = new ArrayList<>();
+		for (Villager villager : lateralOrder) {
+			double lateral = lateralProjection(villager);
+			List<Villager> matchingRow = null;
+			double nearestRowDistance = 1.25;
+			for (List<Villager> row : rows) {
+				double rowDistance = Math.abs(rowLateral(row) - lateral);
+				if (rowDistance <= nearestRowDistance) {
+					matchingRow = row;
+					nearestRowDistance = rowDistance;
+				}
+			}
+
+			if (matchingRow == null) {
+				matchingRow = new ArrayList<>();
+				rows.add(matchingRow);
+			}
+			matchingRow.add(villager);
+		}
+
+		rows.sort(Comparator
+				.comparingDouble((List<Villager> row) -> Math.abs(rowLateral(row) - firstRowLateral))
+				.thenComparingDouble(this::rowLateral));
+
+		List<Villager> ordered = new ArrayList<>(villagers.size());
+		for (List<Villager> row : rows) {
+			if (row.stream().anyMatch(villager -> villager.getUUID().equals(firstVillagerId))) {
+				row.sort(Comparator.comparingDouble(this::firstRowOrder));
+			} else {
+				row.sort(Comparator.comparingDouble(this::forwardProjection));
+			}
+			ordered.addAll(row);
+		}
+
+		return ordered;
+	}
+
+	private double firstRowOrder(Villager villager) {
+		if (villager.getUUID().equals(firstVillagerId)) {
+			return 0.0;
+		}
+		double forwardDistance = forwardProjection(villager) - firstVillagerForward;
+		return forwardDistance >= 0.0
+				? forwardDistance
+				: VILLAGER_SEARCH_RADIUS + Math.abs(forwardDistance);
+	}
+
+	private double rowLateral(List<Villager> row) {
+		return row.stream().mapToDouble(this::lateralProjection).average().orElse(0.0);
+	}
+
+	private double forwardProjection(Villager villager) {
+		return (villager.getX() - traversalOriginX) * traversalForwardX
+				+ (villager.getZ() - traversalOriginZ) * traversalForwardZ;
+	}
+
+	private double lateralProjection(Villager villager) {
+		return (villager.getX() - traversalOriginX) * traversalLateralX
+				+ (villager.getZ() - traversalOriginZ) * traversalLateralZ;
 	}
 
 	private boolean matchesSelectedProfession(Villager villager) {
