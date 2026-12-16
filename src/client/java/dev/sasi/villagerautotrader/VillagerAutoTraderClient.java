@@ -1,6 +1,7 @@
 package dev.sasi.villagerautotrader;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -37,6 +38,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private KeyMapping tradeKey;
 	private final Set<UUID> visitedVillagers = new HashSet<>();
+	private List<TradeRule> activeTradeRules = List.of();
 	private TradeState state = TradeState.STOPPED;
 	private int waitTicks;
 	private MerchantMenu activeMenu;
@@ -112,6 +114,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 
 	private void startAutomation(Minecraft client) {
 		visitedVillagers.clear();
+		activeTradeRules = settings.tradeRules();
 		tradeHintSent = false;
 		state = TradeState.SEEKING;
 		client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.started"));
@@ -127,6 +130,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		activeMenu = null;
 		activeVillager = null;
 		activeOfferIndex = -1;
+		activeTradeRules = List.of();
 		refillAttempted = false;
 		visitedVillagers.clear();
 		if (notify && wasActive && client.player != null) {
@@ -219,22 +223,27 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (!refillAttempted) {
-			MerchantOffer offer = activeOfferIndex < 0 || activeOfferIndex >= activeMenu.getOffers().size()
-					? null
-					: activeMenu.getOffers().get(activeOfferIndex);
-			if (offer == null || offer.isOutOfStock()) {
-				finishVillager(client);
-				return;
+			int nextOfferIndex;
+			if (activeTradeRules.size() == 1) {
+				MerchantOffer offer = activeOfferIndex < 0 || activeOfferIndex >= activeMenu.getOffers().size()
+						? null
+						: activeMenu.getOffers().get(activeOfferIndex);
+				if (offer == null || offer.isOutOfStock()) {
+					finishVillager(client);
+					return;
+				}
+				nextOfferIndex = activeOfferIndex;
+			} else {
+				nextOfferIndex = findAvailableOffer(activeMenu, client.player.getInventory());
+				if (nextOfferIndex < 0) {
+					if (++waitTicks > settings.closeDelayTicks()) {
+						finishVillager(client);
+					}
+					return;
+				}
 			}
 
-			refillAttempted = true;
-			activeMenu.tryMoveItems(activeOfferIndex);
-			if (client.getConnection() == null) {
-				finishVillager(client);
-				return;
-			}
-			client.getConnection().send(new ServerboundSelectTradePacket(activeOfferIndex));
-			waitTicks = 0;
+			selectOffer(client, activeMenu, nextOfferIndex);
 			return;
 		}
 
@@ -289,7 +298,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			professionId = BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession).getPath();
 		}
 
-		for (TradeRule rule : settings.tradeRules()) {
+		for (TradeRule rule : activeTradeRules) {
 			if ((rule.villagerType() == VillagerTypeFilter.ANY
 					|| rule.villagerType().id().equals(professionId))
 					&& rule.isConfigured()

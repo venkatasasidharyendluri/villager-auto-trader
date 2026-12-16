@@ -23,7 +23,7 @@ final class TraderSettings {
 	private static final String DELAY_KEY = "villagerDelayTicks";
 	private static final String CLOSE_DELAY_KEY = "emptyResultCloseTicks";
 	private static final String TRADE_COUNT_KEY = "tradeCount";
-	static final int MAX_TRADE_RULES = 4;
+	static final int MAX_TRADE_RULES = 5;
 	static final int MIN_DELAY_TICKS = 10;
 	static final int MAX_DELAY_TICKS = 200;
 	static final int MIN_CLOSE_DELAY_TICKS = 2;
