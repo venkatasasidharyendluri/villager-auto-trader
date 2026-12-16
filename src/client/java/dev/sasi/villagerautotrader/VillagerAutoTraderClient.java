@@ -63,6 +63,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private TradeState state = TradeState.STOPPED;
 	private int waitTicks;
 	private boolean forwardKeyWasDownBeforeAutomation;
+	private boolean sprintKeyWasDownBeforeAutomation;
 	private double traversalOriginX;
 	private double traversalOriginZ;
 	private double traversalForwardX;
@@ -130,6 +131,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 						settings,
 						route -> startAutomation(client, route)
 				));
+			} else if (state == TradeState.PAUSED_FOR_INVENTORY) {
+				resumeAfterInventoryPause(client);
 			} else {
 				stopAutomation(client, true);
 			}
@@ -142,6 +145,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			case WAITING_FOR_SCREEN -> waitForMerchantScreen(client);
 			case TRADING -> executeTrade(client);
 			case COOLDOWN -> waitForNextVillager();
+			case PAUSED_FOR_INVENTORY -> {
+			}
 			case STOPPED -> {
 			}
 		}
@@ -158,7 +163,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		lastManualRangeHintVillager = null;
 		waitTicks = 0;
 		forwardKeyWasDownBeforeAutomation = client.options.keyUp.isDown();
-		client.options.keyUp.setDown(false);
+		sprintKeyWasDownBeforeAutomation = client.options.keySprint.isDown();
+		stopAutomatedMovement(client);
 		traversalOriginX = client.player.getX();
 		traversalOriginZ = client.player.getZ();
 		double yaw = Math.toRadians(client.player.getYRot());
@@ -192,7 +198,9 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	private void stopAutomation(Minecraft client, boolean notify) {
 		boolean wasActive = state != TradeState.STOPPED;
 		client.options.keyUp.setDown(forwardKeyWasDownBeforeAutomation);
+		client.options.keySprint.setDown(sprintKeyWasDownBeforeAutomation);
 		forwardKeyWasDownBeforeAutomation = false;
+		sprintKeyWasDownBeforeAutomation = false;
 		if (client.player != null && client.player.containerMenu instanceof MerchantMenu) {
 			client.player.closeContainer();
 		}
@@ -215,6 +223,54 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		if (notify && wasActive && client.player != null) {
 			client.player.sendSystemMessage(Component.translatable("message.villager_auto_trader.stopped"));
 		}
+	}
+
+	private void resumeAfterInventoryPause(Minecraft client) {
+		if (activeVillager == null || !activeVillager.isAlive()) {
+			activeVillager = null;
+			activeMenu = null;
+			activePath = List.of();
+			activePathIndex = 0;
+			state = TradeState.SEEKING;
+			waitTicks = 0;
+			client.player.sendSystemMessage(Component.translatable(
+					"message.villager_auto_trader.inventory_resumed"
+			));
+			return;
+		}
+
+		activeMenu = null;
+		activeOfferIndex = -1;
+		refillAttempted = false;
+		waitTicks = 0;
+		stopAutomatedMovement(client);
+		if (activeRoute != null && !activeRoute.autoWalk()) {
+			visitedVillagers.remove(activeVillager.getUUID());
+			activeVillager = null;
+			state = TradeState.SEEKING;
+		} else {
+			activePath = findPathToVillager(client, activeVillager);
+			activePathIndex = 0;
+			state = TradeState.APPROACHING;
+		}
+		client.player.sendSystemMessage(Component.translatable(
+				"message.villager_auto_trader.inventory_resumed"
+		));
+	}
+
+	private void pauseForFullInventory(Minecraft client) {
+		stopAutomatedMovement(client);
+		if (client.player.containerMenu instanceof MerchantMenu) {
+			client.player.closeContainer();
+		}
+		activeMenu = null;
+		activeOfferIndex = -1;
+		refillAttempted = false;
+		waitTicks = 0;
+		state = TradeState.PAUSED_FOR_INVENTORY;
+		client.player.sendSystemMessage(Component.translatable(
+				"message.villager_auto_trader.inventory_full_paused"
+		));
 	}
 
 	private void seekVillager(Minecraft client) {
@@ -552,7 +608,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			arriveAtRoutePoint(point);
 			return;
 		}
-		client.options.keyUp.setDown(false);
+		stopAutomatedMovement(client);
 		activePath = findPathToRoutePoint(client, point);
 		activePathIndex = 0;
 		state = TradeState.ROUTE_APPROACHING;
@@ -565,12 +621,12 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		TradeRoute.Point point = activeRoute.points().get(routePointIndex);
 		BlockPos target = new BlockPos(point.x(), point.y(), point.z());
 		if (atRoutePoint(client, target)) {
-			client.options.keyUp.setDown(false);
+			stopAutomatedMovement(client);
 			arriveAtRoutePoint(point);
 			return;
 		}
 		if (!client.mouseHandler.isMouseGrabbed()) {
-			client.options.keyUp.setDown(false);
+			stopAutomatedMovement(client);
 			return;
 		}
 		if (waitTicks > 0) {
@@ -591,14 +647,10 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			skipRoutePoint(client);
 			return;
 		}
-		double waypointX = waypoint.getX() + 0.5;
-		double waypointZ = waypoint.getZ() + 0.5;
-		if (Math.hypot(client.player.getX() - waypointX, client.player.getZ() - waypointZ) < 0.2) {
+		if (moveToWaypoint(client, waypoint)) {
 			activePathIndex++;
 			return;
 		}
-		facePosition(client, waypointX, waypointZ);
-		client.options.keyUp.setDown(true);
 	}
 
 	private boolean atRoutePoint(Minecraft client, BlockPos target) {
@@ -628,7 +680,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	}
 
 	private void skipRoutePoint(Minecraft client) {
-		client.options.keyUp.setDown(false);
+		stopAutomatedMovement(client);
 		client.player.sendSystemMessage(Component.translatable(
 				"message.villager_auto_trader.route_point_unreachable"
 		));
@@ -727,16 +779,35 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			BlockPos goal,
 			Map<BlockPos, BlockPos> previous
 	) {
-		List<BlockPos> path = new ArrayList<>();
+		List<BlockPos> fullPath = new ArrayList<>();
 		BlockPos current = goal;
 		while (!current.equals(start)) {
-			path.add(current);
+			fullPath.add(current);
 			current = previous.get(current);
 			if (current == null) {
 				return List.of();
 			}
 		}
-		java.util.Collections.reverse(path);
+		java.util.Collections.reverse(fullPath);
+		if (fullPath.size() < 3) {
+			return List.copyOf(fullPath);
+		}
+
+		List<BlockPos> path = new ArrayList<>();
+		int previousDx = fullPath.getFirst().getX() - start.getX();
+		int previousDz = fullPath.getFirst().getZ() - start.getZ();
+		for (int index = 1; index < fullPath.size(); index++) {
+			BlockPos prior = fullPath.get(index - 1);
+			BlockPos next = fullPath.get(index);
+			int dx = next.getX() - prior.getX();
+			int dz = next.getZ() - prior.getZ();
+			if (dx != previousDx || dz != previousDz) {
+				path.add(prior);
+				previousDx = dx;
+				previousDz = dz;
+			}
+		}
+		path.add(fullPath.getLast());
 		return List.copyOf(path);
 	}
 
@@ -749,7 +820,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (!client.mouseHandler.isMouseGrabbed()) {
-			client.options.keyUp.setDown(false);
+			stopAutomatedMovement(client);
 			return;
 		}
 
@@ -760,7 +831,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (canInteractWithVillager(client, activeVillager)) {
-			client.options.keyUp.setDown(false);
+			stopAutomatedMovement(client);
 			faceVillager(client, activeVillager);
 			client.gameMode.interact(
 					client.player,
@@ -783,15 +854,33 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 			skipUnreachableVillager(client);
 			return;
 		}
-		double waypointX = waypoint.getX() + 0.5;
-		double waypointZ = waypoint.getZ() + 0.5;
-		if (Math.hypot(client.player.getX() - waypointX, client.player.getZ() - waypointZ) < 0.2) {
+		if (moveToWaypoint(client, waypoint)) {
 			activePathIndex++;
 			return;
+		}
+	}
+
+	private boolean moveToWaypoint(Minecraft client, BlockPos waypoint) {
+		double waypointX = waypoint.getX() + 0.5;
+		double waypointZ = waypoint.getZ() + 0.5;
+		double distanceToWaypoint = Math.hypot(
+				client.player.getX() - waypointX,
+				client.player.getZ() - waypointZ
+		);
+		if (distanceToWaypoint < 0.25) {
+			stopAutomatedMovement(client);
+			return true;
 		}
 
 		facePosition(client, waypointX, waypointZ);
 		client.options.keyUp.setDown(true);
+		client.options.keySprint.setDown(distanceToWaypoint > 4.0);
+		return false;
+	}
+
+	private void stopAutomatedMovement(Minecraft client) {
+		client.options.keyUp.setDown(false);
+		client.options.keySprint.setDown(false);
 	}
 
 	private boolean canInteractWithVillager(Minecraft client, Villager villager) {
@@ -827,7 +916,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	}
 
 	private void skipUnreachableVillager(Minecraft client) {
-		client.options.keyUp.setDown(false);
+		stopAutomatedMovement(client);
 		client.player.sendSystemMessage(Component.translatable(
 				"message.villager_auto_trader.unreachable_villager"
 		));
@@ -890,6 +979,11 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		}
 
 		if (!activeMenu.getSlot(TRADE_RESULT_SLOT).getItem().isEmpty()) {
+			ItemStack result = activeMenu.getSlot(TRADE_RESULT_SLOT).getItem();
+			if (!canFitInPlayerInventory(client.player.getInventory(), result)) {
+				pauseForFullInventory(client);
+				return;
+			}
 			client.gameMode.handleContainerInput(
 					activeMenu.containerId,
 					TRADE_RESULT_SLOT,
@@ -940,7 +1034,7 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 	}
 
 	private void beginCooldown(Minecraft client) {
-		client.options.keyUp.setDown(false);
+		stopAutomatedMovement(client);
 		activeMenu = null;
 		activeVillager = null;
 		activePath = List.of();
@@ -1044,6 +1138,30 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		return count;
 	}
 
+	private static boolean canFitInPlayerInventory(Inventory inventory, ItemStack result) {
+		int remaining = result.getCount();
+		int maxStackSize = result.getOrDefault(
+				DataComponents.MAX_STACK_SIZE,
+				result.getItem().getDefaultMaxStackSize()
+		);
+		for (int slot = 0; slot < Math.min(36, inventory.getContainerSize()); slot++) {
+			ItemStack existing = inventory.getItem(slot);
+			if (existing.isEmpty()) {
+				remaining -= maxStackSize;
+			} else if (ItemStack.isSameItemSameComponents(existing, result)) {
+				int existingMaxStackSize = existing.getOrDefault(
+						DataComponents.MAX_STACK_SIZE,
+						existing.getItem().getDefaultMaxStackSize()
+				);
+				remaining -= Math.max(0, existingMaxStackSize - existing.getCount());
+			}
+			if (remaining <= 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private enum TradeState {
 		STOPPED,
 		SEEKING,
@@ -1051,7 +1169,8 @@ public final class VillagerAutoTraderClient implements ClientModInitializer {
 		ROUTE_APPROACHING,
 		WAITING_FOR_SCREEN,
 		TRADING,
-		COOLDOWN
+		COOLDOWN,
+		PAUSED_FOR_INVENTORY
 	}
 
 }

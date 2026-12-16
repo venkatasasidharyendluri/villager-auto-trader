@@ -10,6 +10,8 @@
 	"message.villager_auto_trader.invalid_route_name": "Enter a unique route name with 1 to 32 characters.",
 	"message.villager_auto_trader.started_manual_route": "Manual route %s started. Aim at a villager to trade; press the hotkey again to stop.",
 	"message.villager_auto_trader.manual_target_out_of_range": "Move closer to the aimed villager; Manual mode will not walk to it.",
+	"message.villager_auto_trader.inventory_full_paused": "Inventory is full. Trading paused; clear space, close your inventory, then press the trade hotkey to resume.",
+	"message.villager_auto_trader.inventory_resumed": "Inventory cleared. Resuming at the current villager.",
 	"screen.villager_auto_trader.settings": "Villager Auto Trader Settings",
 	"screen.villager_auto_trader.delay": "Delay before next villager: %s seconds",
 	"screen.villager_auto_trader.close_delay": "Close after no trade result: %s seconds",
